@@ -133,9 +133,14 @@ class FSDPVLLMShardingManager(BaseShardingManager):
                 else:
                     with FSDP.summon_full_params(self.module, writeback=False):
                         if self.base_sync_done:
-                            lora_params = get_peft_model_state_dict(self.module._fsdp_wrapped_module)
-                            lora_params = {name: param.full_tensor().detach().cpu() if hasattr(param, 'full_tensor') else param.detach().cpu() 
-                                        for name, param in lora_params.items()}
+                            def get_lora_params(adapter_name_name):
+                                lora_params = get_peft_model_state_dict(self.module._fsdp_wrapped_module, adapter_name=adapter_name_name)
+                                lora_params = {name: param.full_tensor().detach().cpu() if hasattr(param, 'full_tensor') else param.detach().cpu() 
+                                            for name, param in lora_params.items()}
+                                return lora_params
+                            lora_params_x = get_lora_params("X")
+                            lora_params_y = get_lora_params("Y")
+                            lora_params = (lora_params_x, lora_params_y)
                         else:
                             model = self.module._fsdp_wrapped_module.base_model.model
                             orig_dev = 'cpu' if 'cpu' in next(model.parameters()).device else 'cuda'
@@ -177,8 +182,14 @@ class FSDPVLLMShardingManager(BaseShardingManager):
 
         peft_config = None
         if isinstance(self.module._fsdp_wrapped_module, PeftModel):
-            peft_config = self.module._fsdp_wrapped_module.peft_config.get('default', None)
+            peft_config_x = self.module._fsdp_wrapped_module.peft_config['X']
+            peft_config_y = self.module._fsdp_wrapped_module.peft_config['Y']
             params = __collect_lora_params()
+            # print(f"Adapter X params: {list(params[0].keys())}")
+            # print(f"Adapter Y params: {list(params[1].keys())}")
+            # params = {}
+            # params.update(params_a)
+            # params.update(params_b)
         else:
             params = self.module.state_dict()
         log_gpu_memory_usage("After state_dict() in sharding manager memory", logger=logger)
@@ -200,7 +211,7 @@ class FSDPVLLMShardingManager(BaseShardingManager):
                 self.inference_engine.wake_up()
 
             # update model params
-            self.update_params(params, peft_config=peft_config)
+            self.update_params(params, peft_config=[peft_config_x, peft_config_y])
             log_gpu_memory_usage("After sync model weights in sharding manager", logger=logger)
             del params
             if self.offload_param:
@@ -268,18 +279,20 @@ class FSDPVLLMShardingManager(BaseShardingManager):
         model = self.model_runner.model
         if peft_config:
             if self.base_sync_done:
-                lora_int_id=int(time.time_ns() % 0x7FFFFFFF)
-                lora_reqest = TensorLoRARequest(
-                    lora_name=f"{lora_int_id}",
-                    lora_int_id=lora_int_id,
-                    lora_path="simon_lora_path",
-                    peft_config=asdict(peft_config),
-                    lora_tensors=updated_params,
-                )
-                self.inference_engine.llm_engine.add_lora(lora_reqest)
-                logger.info(f"vLLM load weights, loaded_params: {len(updated_params)}")
+                for i, config in enumerate(peft_config):
+                    lora_int_id=int(time.time_ns() % 0x7FFFFFFF)
+                    lora_reqest = TensorLoRARequest(
+                        lora_name=f"{lora_int_id}",
+                        lora_int_id=lora_int_id,
+                        lora_path="simon_lora_path",
+                        peft_config=asdict(config),
+                        lora_tensors=updated_params[i],
+                    )
+                    self.inference_engine.llm_engine.add_lora(lora_reqest)
+                    logger.info(f"vLLM load weights, loaded_params: {len(updated_params[i])}")
                 return
             else:
+                assert False
                 def replace_lora_wrapper(k):
                     stacked_params = ['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj']
                     if any([k.endswith(f"{s}.weight") for s in stacked_params]):

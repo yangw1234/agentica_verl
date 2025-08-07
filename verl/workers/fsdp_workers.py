@@ -283,7 +283,10 @@ class ActorRolloutRefWorker(Worker):
                     'target_modules': convert_to_regular_types(self.config.model.target_modules),
                     'bias': "none"
                 }
-                actor_module = get_peft_model(actor_module, LoraConfig(**lora_config))
+                lora_config_x = LoraConfig(**lora_config)
+                lora_config_y = LoraConfig(**lora_config)
+                actor_module = get_peft_model(actor_module, lora_config_x, adapter_name="X")
+                actor_module.add_adapter("Y", lora_config_y)
         torch.distributed.barrier()
 
         if self.rank == 0:
@@ -422,7 +425,7 @@ class ActorRolloutRefWorker(Worker):
 
             log_gpu_memory_usage(f"Before building {rollout_name} rollout", logger=logger)
             local_path = copy_to_local(self.config.model.path, use_shm=self.config.model.get('use_shm', False))
-            lora_kwargs = {'lora_kwargs': {"enable_lora":True, "max_loras":1, "max_lora_rank":self._lora_rank}} if self._is_lora else {}
+            lora_kwargs = {'lora_kwargs': {"enable_lora":True, "max_loras":2, "max_lora_rank":self._lora_rank}} if self._is_lora else {}
             # lora_kwargs = {}
             if vllm_mode == "customized":
                 rollout = vLLMRollout(

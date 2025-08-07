@@ -175,6 +175,7 @@ Actor/Rollout/Reference Policy
       engine_kwargs: # inference engine parameters
         vllm:
           swap_space: null # null means "use the engine default value" (usually 4 GB), setting it to, e.g., 32 means 32 GB
+          
         sglang:
           attention_backend: null # null means use the engine default value, available options: flashinfer, triton, flashmla
       # number of responses (i.e. num sample times)
